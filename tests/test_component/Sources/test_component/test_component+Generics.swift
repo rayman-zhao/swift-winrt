@@ -5,6 +5,8 @@ import Foundation
 @_spi(WinRTInternal) @_spi(WinRTImplements) import WindowsFoundation
 import CWinRT
 
+public typealias EventHandler<T> = @MainActor (Any?, T) throws -> ()
+
 private var IID___x_ABI_C__FIAsyncOperationCompletedHandler_1_int: WindowsFoundation.IID {
     .init(Data1: 0xd60cae9d, Data2: 0x88cb, Data3: 0x59f1, Data4: ( 0x85,0x76,0x3f,0xba,0x44,0x79,0x6b,0xe8 ))// d60cae9d-88cb-59f1-8576-3fba44796be8
 }
@@ -6200,9 +6202,11 @@ internal nonisolated(unsafe) var __x_ABI_C__FIEventHandler_1_IInspectableVTable:
     Invoke: {
         do {
             guard let __unwrapped__instance = __x_ABI_C__FIEventHandler_1_IInspectableWrapper.tryUnwrapFrom(raw: $0) else { return E_INVALIDARG }
-            let sender: Any? = __ABI_.AnyWrapper.unwrapFrom(abi: ComPtr($1))
-            let args: Any? = __ABI_.AnyWrapper.unwrapFrom(abi: ComPtr($2))
-            try __unwrapped__instance(sender, args)
+            nonisolated(unsafe) let sender: Any? = __ABI_.AnyWrapper.unwrapFrom(abi: ComPtr($1))
+            nonisolated(unsafe) let args: Any? = __ABI_.AnyWrapper.unwrapFrom(abi: ComPtr($2))
+            try MainActor.assumeIsolated {
+                try __unwrapped__instance(sender, args)
+            }
             return S_OK
         } catch { return failWith(error: error) }
     }
@@ -6224,7 +6228,7 @@ public class EventHandlerAny: WindowsFoundation.IUnknown, @unchecked Sendable {
 }
 
 internal class __x_ABI_C__FIEventHandler_1_IInspectableBridge : WinRTDelegateBridge {
-    internal typealias Handler = WindowsFoundation.EventHandler<Any?>
+    internal typealias Handler = EventHandler<Any?>
     internal typealias CABI = __x_ABI_C__FIEventHandler_1_IInspectable
     internal typealias SwiftABI = test_component.EventHandlerAny
 
@@ -6981,8 +6985,8 @@ internal class __x_ABI_C__FITypedEventHandler_2___x_ABI_Ctest__zcomponent__CSimp
     }
 }
 public extension EventSource where Handler == EventHandler<Any?> {
-    func invoke(_ sender: Any!, _ args: Any!) throws {
-        try invokeAll { handler in try handler(sender, args) }
+    @MainActor func invoke(_ sender: Any!, _ args: Any!) throws {
+        for handler in currentHandlers { try handler(sender, args) }
     }
 }
 

@@ -4,6 +4,8 @@ import Foundation
 @_spi(WinRTInternal) @_spi(WinRTImplements) import WindowsFoundation
 import CWinRT
 
+public typealias EventHandler<T> = @MainActor (Any?, T) throws -> ()
+
 private var IID___x_ABI_C__FIAsyncOperationCompletedHandler_1_IInspectable: WindowsFoundation.IID {
     .init(Data1: 0x3f08262e, Data2: 0xa2e1, Data3: 0x5134, Data4: ( 0x92,0x97,0xe9,0x21,0x1f,0x48,0x1a,0x2d ))// 3f08262e-a2e1-5134-9297-e9211f481a2d
 }
@@ -8270,9 +8272,11 @@ internal nonisolated(unsafe) var __x_ABI_C__FIEventHandler_1_IInspectableVTable:
     Invoke: {
         do {
             guard let __unwrapped__instance = __x_ABI_C__FIEventHandler_1_IInspectableWrapper.tryUnwrapFrom(raw: $0) else { return E_INVALIDARG }
-            let sender: Any? = __ABI_.AnyWrapper.unwrapFrom(abi: ComPtr($1))
-            let args: Any? = __ABI_.AnyWrapper.unwrapFrom(abi: ComPtr($2))
-            try __unwrapped__instance(sender, args)
+            nonisolated(unsafe) let sender: Any? = __ABI_.AnyWrapper.unwrapFrom(abi: ComPtr($1))
+            nonisolated(unsafe) let args: Any? = __ABI_.AnyWrapper.unwrapFrom(abi: ComPtr($2))
+            try MainActor.assumeIsolated {
+                try __unwrapped__instance(sender, args)
+            }
             return S_OK
         } catch { return failWith(error: error) }
     }
@@ -8294,7 +8298,7 @@ public class EventHandlerAny: WindowsFoundation.IUnknown, @unchecked Sendable {
 }
 
 internal class __x_ABI_C__FIEventHandler_1_IInspectableBridge : WinRTDelegateBridge {
-    internal typealias Handler = WindowsFoundation.EventHandler<Any?>
+    internal typealias Handler = EventHandler<Any?>
     internal typealias CABI = __x_ABI_C__FIEventHandler_1_IInspectable
     internal typealias SwiftABI = UWP.EventHandlerAny
 
