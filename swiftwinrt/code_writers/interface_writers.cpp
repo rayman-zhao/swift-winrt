@@ -131,8 +131,8 @@ public class %Maker: MakeFromAbi {
         w.write(R"(fileprivate class %: %, WinRTAbiImpl, ^@unchecked Sendable {
     fileprivate typealias Bridge = %
     fileprivate let _default: Bridge.SwiftABI
-    fileprivate var thisPtr: %.IInspectable { _default }
-    fileprivate init(_ fromAbi: consuming ComPtr<Bridge.CABI>) {
+    fileprivate %var thisPtr: %.IInspectable { _default }
+    %fileprivate init(_ fromAbi: consuming ComPtr<Bridge.CABI>) {
         _default = Bridge.SwiftABI(fromAbi)
     }
 
@@ -140,7 +140,11 @@ public class %Maker: MakeFromAbi {
             bind_impl_name(type),
             type,
             bind_bridge_name(type),
-            w.support);
+            // conformance to a main-actor protocol infers main-actor isolation on the class,
+            // but the nonisolated machinery (from(abi:), WinRTAbiImpl.thisPtr) must stay callable
+            is_main_actor_type(type) ? "nonisolated " : "",
+            w.support,
+            is_main_actor_type(type) ? "nonisolated " : "");
         auto class_indent_guard = w.push_indent();
 
         write_generic_typealiases(w, type);
@@ -198,14 +202,22 @@ public class %Maker: MakeFromAbi {
 
         auto invoke_implementation = w.write_temp(R"(try invokeAll { handler in try handler(%) })", bind<write_comma_param_names>(delegate_method.params));
 
+        // invokeAll takes a nonisolated closure, which can't call into a @MainActor Handler.
+        // Main-actor event types iterate a snapshot of the subscriptions instead.
+        if (is_main_actor_type(*event_type))
+        {
+            invoke_implementation = w.write_temp(R"(for handler in currentHandlers { try handler(%) })", bind<write_comma_param_names>(delegate_method.params));
+        }
+
         assert(delegate_method.def);
         w.write(R"(% extension EventSource where Handler == % {
-    func invoke(%) throws {
+    %func invoke(%) throws {
         %
     }
 }
 
 )", access_level, event_type,
+    is_main_actor_type(*event_type) ? "@MainActor " : "",
     bind<write_function_params>(delegate_method, write_type_params::swift_allow_implicit_unwrap),
     invoke_implementation);
     }
@@ -241,7 +253,7 @@ public class %Maker: MakeFromAbi {
 
         std::vector<std::string> eventSourceInvokeLines;
         write_documentation_comment(w, type);
-        w.write("public protocol % : %% {\n", type, implements,
+        w.write("%public protocol % : %% {\n", is_main_actor_type(type) ? "@MainActor " : "", type, implements,
             implements.empty() ? "WinRTInterface" : "");
         {
             auto body_indent = w.push_indent();
@@ -320,7 +332,11 @@ public class %Maker: MakeFromAbi {
             // interface is implemented because if they implement multiple interfaces, they
             // have to write the queryInterface implementation themselves.
             w.write("extension % {\n", typeName);
-            w.write("    public func queryInterface(_ iid: %.IID) -> IUnknownRef? {\n", w.support);
+            // protocol extensions inherit the protocol's actor isolation; the default witness
+            // must stay nonisolated to satisfy CustomQueryInterface without crossing
+            w.write("    public %func queryInterface(_ iid: %.IID) -> IUnknownRef? {\n",
+                is_main_actor_type(type) ? "nonisolated " : "",
+                w.support);
             w.write("        switch iid {\n");
             auto indent{ w.push_indent({3}) };
 
@@ -647,6 +663,27 @@ bind_bridge_fullname(type));
 }()
 
 )";
+        // these closures run in the initializer's nonisolated context, so member access on a
+        // main-actor declaring type has to go through assumeIsolated. the handler/token must
+        // be captured into named parameters, since $0 doesn't reach the nested closure.
+        auto main_actor_format = R"(%var % : Event<%> = {
+  .init(
+    add: { [weak self] handler in
+      try! MainActor.assumeIsolated {
+        guard let this = self?.% else { return .init() }
+        return try this.add_%(handler)
+      }
+    },
+    remove: { [weak self] token in
+      try? MainActor.assumeIsolated {
+        try self?.%.remove_%(token)
+      }
+    }
+  )
+}()
+
+)";
+        bool main_actor = is_main_actor_type(type_definition);
 
         auto static_format = R"(%var % : Event<%> = {
   .init(
@@ -670,8 +707,15 @@ bind_bridge_fullname(type));
         }
 
         auto modifier = modifier_for(type_definition, iface, member_type::event);
+        // an event implementing a nonisolated interface requirement on a main-actor class
+        // keeps its storage unchecked and its glue closures nonisolated (like static events)
+        bool isolated_member = main_actor && is_main_actor_type(*iface.type);
         if (!iface.attributed)
         {
+            if (main_actor && !isolated_member)
+            {
+                modifier.append("nonisolated(unsafe) ");
+            }
             modifier.append("lazy ");
         }
         else
@@ -680,7 +724,7 @@ bind_bridge_fullname(type));
             modifier.append("nonisolated(unsafe) ");
         }
         assert(delegate_method.def);
-        w.write(iface.attributed ? static_format : format,
+        w.write(iface.attributed ? static_format : (isolated_member ? main_actor_format : format),
             modifier, // % var
             get_swift_name(event), // var %
             def.type, // Event<%>
@@ -704,7 +748,9 @@ bind_bridge_fullname(type));
                 auto guard{ w.push_generic_params(info) };
                 swiftAbi = w.write_temp("%", bind_type_abi(info.type));
             }
-            w.write("private lazy var %: %! = getInterfaceForCaching()\n",
+            w.write("private %lazy var %: %! = getInterfaceForCaching()\n",
+                // main-actor classes mutate these caches from their nonisolated deinit
+                is_main_actor_type(type_definition) ? "nonisolated(unsafe) " : "",
                 get_swift_name(info),
                 swiftAbi);
         }

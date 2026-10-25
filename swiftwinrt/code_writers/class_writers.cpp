@@ -19,8 +19,10 @@ namespace swiftwinrt
         auto base_class = type.base_class;
         bool composable = type.is_composable();
         auto modifier = composable ? "open" : "public final";
+        bool main_actor = is_main_actor_type(type);
 
         write_documentation_comment(w, type);
+        if (main_actor) w.write("@MainActor\n");
         if (base_class)
         {
             w.write("% class % : %", modifier, typeName, get_full_swift_type_name(w, base_class));
@@ -42,7 +44,8 @@ namespace swiftwinrt
         s();
 
         // classes deriving from WinRTClass (directly or via a composable base) inherit its
-        // @unchecked Sendable conformance and must restate it
+        // retroactive @unchecked Sendable conformance and must restate it, main-actor classes
+        // included (the restatement is what keeps the inherited conformance usable)
         if (base_class || default_interface)
         {
             s();
@@ -114,9 +117,9 @@ namespace swiftwinrt
 
             w.write(R"(private typealias SwiftABI = %
 private typealias CABI = %
-private lazy var _default: SwiftABI! = getInterfaceForCaching()
+private %lazy var _default: SwiftABI! = getInterfaceForCaching()
 ^@_spi(WinRTInternal)
-override % func _getABI<T>() -> UnsafeMutablePointer<T>? {
+%override % func _getABI<T>() -> UnsafeMutablePointer<T>? {
     if T.self == CABI.self {
         return RawPointer(_default)
     }
@@ -126,6 +129,8 @@ override % func _getABI<T>() -> UnsafeMutablePointer<T>? {
 )",
                 swiftAbi,
                 bind_type_mangled(default_interface),
+                main_actor ? "nonisolated(unsafe) " : "",
+                main_actor ? "nonisolated " : "",
                 modifier);
             write_default_constructor_declarations(w, type, *default_interface);
 
@@ -133,7 +138,7 @@ override % func _getABI<T>() -> UnsafeMutablePointer<T>? {
             // override the queryInterface call
             if (needsCustomQueryInterfaceConformance)
             {
-                w.write("override % func queryInterface(_ iid: %.IID) -> IUnknownRef? {\n", modifier, w.support);
+                w.write("%override % func queryInterface(_ iid: %.IID) -> IUnknownRef? {\n", main_actor ? "nonisolated " : "", modifier, w.support);
 
                 // A WinRTClass needs CustomQueryInterface conformance when it derives from 1 or more interfaces,
                 // otherwise it won't compile. At the end of the day, the winrt object it's holding onto will appropriately
@@ -185,7 +190,7 @@ override % func _getABI<T>() -> UnsafeMutablePointer<T>? {
             if (needs_collection_conformance(info.type) && !info.base && !has_collection_conformance)
             {
                 has_collection_conformance = true;
-                write_collection_protocol_conformance(w, info);
+                write_collection_protocol_conformance(w, info, is_main_actor_type(type));
             }
 
             // Don't reimplement P/M/E for interfaces which are implemented on a base class
@@ -371,14 +376,16 @@ override % func _getABI<T>() -> UnsafeMutablePointer<T>? {
         {
             interface_info factory_info{ factoryIface };
             auto swift_name = get_swift_name(factory_info);
-            w.write("private static let %: %.% = try! RoGetActivationFactory(\"%\")\n",
+            w.write("private static %let %: %.% = try! RoGetActivationFactory(\"%\")\n",
+                is_main_actor_type(type) ? "nonisolated " : "",
                 swift_name, abi_namespace(factoryIface), factory.type, get_full_type_name(type));
             for (const auto& method : factoryIface->functions)
             {
                 if (!can_write(w, method)) continue;
 
                 auto baseHasMatchingConstructor = base_has_matching_constructor(type, factory, method);
-                w.write("%public init(%) {\n",
+                w.write("%%public init(%) {\n",
+                    is_main_actor_type(type) ? "nonisolated " : "",
                     baseHasMatchingConstructor ? "override " : "",
                     bind<write_function_params>(method, write_type_params::swift_allow_implicit_unwrap));
                 {
@@ -392,9 +399,12 @@ override % func _getABI<T>() -> UnsafeMutablePointer<T>? {
         {
             auto base_class = type.base_class;
 
-            w.write("private static let _defaultFactory: %.IActivationFactory = try! RoGetActivationFactory(\"%\")\n",
+            w.write("private static %let _defaultFactory: %.IActivationFactory = try! RoGetActivationFactory(\"%\")\n",
+                is_main_actor_type(type) ? "nonisolated " : "",
                 w.support, get_full_type_name(type));
-            w.write("%public init() {\n", has_default_constructor(base_class) ? "override " : "");
+            w.write("%%public init() {\n",
+                is_main_actor_type(type) ? "nonisolated " : "",
+                has_default_constructor(base_class) ? "override " : "");
             {
                 auto indent = w.push_indent();
                 auto activateInstance = "try! Self._defaultFactory.ActivateInstance()";
@@ -416,28 +426,29 @@ override % func _getABI<T>() -> UnsafeMutablePointer<T>? {
     // when they are building.
     static void write_internal_composable_constructor(writer& w, class_type const& type)
     {
+        auto nonisolated = is_main_actor_type(type) ? "nonisolated " : "";
         if (type.base_class)
         {
             w.write(R"(^@_spi(WinRTInternal)
-override public init<Composable: ComposableImpl>(
+%override public init<Composable: ComposableImpl>(
     composing: Composable.Type,
     _ createCallback: (UnsealedWinRTClassWrapper<Composable>?, inout %.IInspectable?) -> Composable.Default.SwiftABI)
 {
     super.init(composing: composing, createCallback)
 }
-)", w.support);
+)", nonisolated, w.support);
         }
         else
         {
             w.write(R"(^@_spi(WinRTInternal)
-public init<Composable: ComposableImpl>(
+%public init<Composable: ComposableImpl>(
     composing: Composable.Type,
     _ createCallback: (UnsealedWinRTClassWrapper<Composable>?, inout %.IInspectable?) -> Composable.Default.SwiftABI)
 {
     super.init()
     MakeComposed(composing: composing, (self as! Composable.Class), createCallback)
 }
-)", w.support);
+)", nonisolated, w.support);
         }
     }
 
@@ -460,7 +471,10 @@ public init<Composable: ComposableImpl>(
 
                 std::vector<function_param> params = get_projected_params(factory, method);
 
-                w.write("%public init(%) {\n", baseHasMatchingConstructor ? "override " : "", bind<write_function_params2>(params, write_type_params::swift_allow_implicit_unwrap));
+                w.write("%%public init(%) {\n",
+                    is_main_actor_type(type) ? "nonisolated " : "",
+                    baseHasMatchingConstructor ? "override " : "",
+                    bind<write_function_params2>(params, write_type_params::swift_allow_implicit_unwrap));
                 {
                     auto indent = w.push_indent();
                     std::string_view func_name = get_abi_name(method);
@@ -491,8 +505,10 @@ public init<Composable: ComposableImpl>(
     void write_default_constructor_declarations(writer& w, class_type const& type, metadata_type const& default_interface)
     {
         auto base_class = type.base_class;
+        auto nonisolated = is_main_actor_type(type) ? "nonisolated " : "";
         w.write("@_spi(WinRTInternal)\n");
-        w.write("%public init(fromAbi: %.IInspectable) {\n",
+        w.write("%%public init(fromAbi: %.IInspectable) {\n",
+            nonisolated,
             base_class ? "override " : "",
             w.support);
         {
@@ -536,7 +552,8 @@ public init<Composable: ComposableImpl>(
             static_info.attributed = true;
 
             auto impl_name = get_swift_name(static_info);
-            w.write("private static let %: %.% = try! RoGetActivationFactory(\"%\")\n",
+            w.write("private static %let %: %.% = try! RoGetActivationFactory(\"%\")\n",
+                is_main_actor_type(type) ? "nonisolated " : "",
                 impl_name,
                 abi_namespace(statics.type),
                 statics.type->swift_type_name(),

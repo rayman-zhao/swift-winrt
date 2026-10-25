@@ -39,6 +39,8 @@ namespace swiftwinrt
         { "support", 0, 1, "<module>", "module to include support files" },
         { "include", 0, option::no_max, "<prefix>", "One or more prefixes to include in input" },
         { "exclude", 0, option::no_max, "<prefix>", "One or more prefixes to exclude from input" },
+        { "main_actor", 0, option::no_max, "<prefix>", "Namespace prefixes to project as @MainActor-isolated" },
+        { "main_actor_delegate", 0, option::no_max, "<name>", "Full names of generic delegate declarations (e.g. Windows.Foundation.EventHandler) to re-type as @MainActor closures in this module" },
         { "help", 0, option::no_max, {}, "Show detailed help with examples" },
         { "spm", 0, 0, "generate SPM project files"}, // generate SPM project files
         { "cmake", 0, 0, "generate CMake project files"}, // generate CMake project files
@@ -122,6 +124,16 @@ Where <spec> is one or more of:
         for (auto && exclude : args.values("exclude"))
         {
             settings.exclude.insert(exclude);
+        }
+
+        for (auto && ns : args.values("main_actor"))
+        {
+            settings.main_actor_namespaces.insert(ns);
+        }
+
+        for (auto && delegate : args.values("main_actor_delegate"))
+        {
+            settings.main_actor_delegates.insert(delegate);
         }
     }
 

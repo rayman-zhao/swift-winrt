@@ -5,8 +5,37 @@
 #include "utility/separator.h"
 #include "utility/swift_codegen_utils.h"
 #include "utility/metadata_cache.h"
+#include "utility/settings.h"
+#include "types/generic_inst.h"
 namespace swiftwinrt
 {
+    // Whether a delegate/interface (or generic delegate instantiation) is projected as
+    // @MainActor. Named types follow the namespace policy; generic delegate instantiations
+    // (e.g. TypedEventHandler) belong to their declaring module and are only main-actor when
+    // explicitly re-typed via -main_actor_delegate.
+    static bool is_main_actor_type(metadata_type const& type)
+    {
+        if (auto inst = dynamic_cast<generic_inst const*>(&type))
+        {
+            auto decl = inst->generic_type();
+            if (decl->category() != category::delegate_type)
+            {
+                return false;
+            }
+            auto name = decl->swift_type_name();
+            auto arity = name.find_first_of('`');
+            if (arity != std::string_view::npos)
+            {
+                name = name.substr(0, arity);
+            }
+            std::string full_name{ decl->swift_logical_namespace() };
+            full_name += '.';
+            full_name += name;
+            return settings.main_actor_delegates.count(full_name) != 0;
+        }
+        return settings.is_main_actor_namespace(type.swift_logical_namespace());
+    }
+
     static void write_guid_value(writer& w, std::vector<FixedArgSig> const& args)
     {
         using std::get;
@@ -348,7 +377,7 @@ namespace swiftwinrt
 
     static void write_comma_param_names(writer& w, std::vector<function_param> const& params);
 
-    static void write_convert_vtable_params(writer& w, function_def const& signature)
+    static void write_convert_vtable_params(writer& w, function_def const& signature, bool main_actor = false)
     {
         int param_number = 1;
         auto full_type_names = w.push_full_type_names(true);
@@ -398,7 +427,13 @@ namespace swiftwinrt
                     {
                         param_name += "!.pointee";
                     }
-                    w.write("let %: % = %\n",
+                    // a WinRT Object parameter (Swift `Any`) isn't Sendable, so it can only
+                    // cross into the assumeIsolated closure through an unchecked local
+                    auto unsafe_let = main_actor &&
+                        dynamic_cast<element_type const*>(param.type) != nullptr &&
+                        param.type->swift_type_name() == "Any";
+                    w.write("%let %: % = %\n",
+                        unsafe_let ? "nonisolated(unsafe) " : "",
                         get_swift_name(param),
                         bind<write_type>(*param.type, write_type_params::swift),
                         bind<write_consume_type>(param.type, param_name, false));
@@ -575,9 +610,13 @@ namespace swiftwinrt
     // Due to https://linear.app/the-browser-company/issue/WIN-148/investigate-possible-compiler-bug-crash-when-generating-collection
     // we have to generate the protocol conformance for the Collection protocol (see "// MARK: Collection" below). We shouldn't have to
     // do this because we define an extension on the protocol which does this.
-    static void write_collection_protocol_conformance(writer& w, interface_info const& info)
+    static void write_collection_protocol_conformance(writer& w, interface_info const& info, bool main_actor = false)
     {
-        auto modifier = w.impl_names ? "" : "public ";
+        // the Swift Collection conformance is nonisolated, so witnesses on a main-actor class
+        // must be nonisolated too (they only call the nonisolated IVector members)
+        auto modifier = w.impl_names ? "" : (main_actor ? "public nonisolated " : "public ");
+        // typealiases cannot carry isolation modifiers
+        auto alias_modifier = w.impl_names ? "" : "public ";
         auto typeName = info.type->swift_type_name();
         if (typeName.starts_with("IVector") || typeName.starts_with("IObservableVector"))
         {
@@ -596,7 +635,7 @@ namespace swiftwinrt
     return Int(index)
 }
 %var count: Int { Int(size) }
-)", modifier, modifier, modifier, modifier, modifier, modifier);
+)", alias_modifier, modifier, modifier, modifier, modifier, modifier);
             if (typeName.starts_with("IVectorView"))
             {
                 w.write(R"(
@@ -1060,6 +1099,14 @@ namespace swiftwinrt
             modifier.append("static ");
         }
 
+        // a main-actor class satisfying a nonisolated interface must provide nonisolated
+        // witnesses, otherwise the conformance crosses isolation domains
+        if (isClass && member == member_type::property_or_method &&
+            is_main_actor_type(type_definition) && !is_main_actor_type(*iface.type))
+        {
+            modifier.append("nonisolated ");
+        }
+
         return modifier;
     }
 
@@ -1314,6 +1361,9 @@ namespace swiftwinrt
         }
 
         bool needs_try_catch = !is_get_or_put && !is_winrt_generic_collection(type);
+        // every overload forwards into Swift members of an isolated instance (add_/remove_
+        // touch the event property itself), so all of them hop through the main actor
+        bool main_actor = is_main_actor_type(type);
         w.write("%: {\n", func_name);
         if (needs_try_catch) {
             w.m_indent += 1;
@@ -1324,16 +1374,58 @@ namespace swiftwinrt
             w.write("guard let __unwrapped__instance = %.tryUnwrapFrom(raw: $0) else { return E_INVALIDARG }\n",
                 bind_wrapper_name(type));
 
-            write_convert_vtable_params(w, function);
+            write_convert_vtable_params(w, function, main_actor);
 
-            if (function.return_type)
+            // assumeIsolated's closure is Sendable, so a WinRT Object result (Swift `Any`)
+            // can't be returned directly; it travels through an unchecked box instead
+            bool any_result = false;
+            if (main_actor && function.return_type)
+            {
+                if (auto element = dynamic_cast<element_type const*>(function.return_type->type);
+                    element && element->swift_type_name() == "Any")
+                {
+                    any_result = true;
+                }
+            }
+
+            if (any_result)
+            {
+                w.write("let __resultBox = AnyResultBox()\n");
+            }
+            else if (function.return_type)
             {
                 w.write("let % = ", function.return_type.value().name);
             }
 
-            w.write("%__unwrapped__instance%\n",
-                needs_try_catch ? "try " : "",
-                func_call);
+            if (main_actor)
+            {
+                w.write("%MainActor.assumeIsolated {\n", needs_try_catch ? "try " : "");
+                w.m_indent += 1;
+            }
+
+            if (any_result)
+            {
+                w.write("__resultBox.value = %__unwrapped__instance%\n",
+                    needs_try_catch ? "try " : "",
+                    func_call);
+            }
+            else
+            {
+                w.write("%__unwrapped__instance%\n",
+                    needs_try_catch ? "try " : "",
+                    func_call);
+            }
+
+            if (main_actor)
+            {
+                w.m_indent -= 1;
+                w.write("}\n");
+            }
+
+            if (any_result)
+            {
+                w.write("let %: Any! = __resultBox.value\n", function.return_type.value().name);
+            }
 
             write_abi_ret_val(w, function);
             w.write("return S_OK\n");

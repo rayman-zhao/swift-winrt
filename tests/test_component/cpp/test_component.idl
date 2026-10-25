@@ -7,6 +7,7 @@
 #include "NullValues.idl"
 #include "WeakReferencer.idl"
 #include "ArrayTester.idl"
+#include "MainActorTests.idl"
 import "Windows.Foundation.idl";
 // import "Windows.Foundation.Numerics.idl";
 

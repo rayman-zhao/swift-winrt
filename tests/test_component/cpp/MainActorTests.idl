@@ -1,0 +1,50 @@
+import "Windows.Foundation.idl";
+
+// Projected with -main_actor test_component.MainActorTest to validate @MainActor
+// isolation of generated classes, interfaces, delegates and event thunks.
+namespace test_component.MainActorTest
+{
+    delegate void MainActorNamedDelegate(Int32 value);
+
+    struct MainActorPayload
+    {
+        Int32 Value;
+    };
+
+    runtimeclass MainActorSimple
+    {
+        MainActorSimple();
+        Int32 Value;
+        MainActorPayload Payload;
+
+        event MainActorNamedDelegate NamedEvent;
+        event Windows.Foundation.EventHandler<Object> GenericEvent;
+        void FireNamedEvent(Int32 value);
+        void FireGenericEvent(Int32 value);
+    }
+
+    unsealed runtimeclass MainActorComposable
+    {
+        protected MainActorComposable();
+
+        overridable Int32 OnCompute(Int32 input);
+        Int32 Compute(Int32 input);
+    }
+
+    interface IMainActorImplementable
+    {
+        Int32 Transform(Int32 value);
+        event MainActorNamedDelegate NamedImplEvent;
+        event Windows.Foundation.EventHandler<Object> GenericImplEvent;
+    }
+
+    runtimeclass MainActorTester
+    {
+        MainActorTester(IMainActorImplementable impl);
+        Int32 CallTransform(Int32 value);
+        void Subscribe();
+        void Unsubscribe();
+        Int32 Count { get; };
+        Int32 LastValue { get; };
+    }
+}

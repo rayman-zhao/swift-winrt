@@ -7,6 +7,7 @@ set(WINMD_FILE
 set(SWIFT_WINRT_PARAMETERS
 "-ns-prefix"
 "-include test_component"
+"-include test_component.MainActorTest"
 "-include external_base"
 "-include Windows.Foundation.Collections"
 "-include Windows.Foundation.IMemoryBufferReference"
@@ -14,6 +15,8 @@ set(SWIFT_WINRT_PARAMETERS
 "-include Windows.Storage.StorageFile"
 "-include Windows.Storage.PathIO"
 "-include Windows.Foundation.GuidHelper"
+"-main_actor test_component.MainActorTest"
+"-main_actor_delegate Windows.Foundation.EventHandler"
 "-input ${WINMD_FILE}"
 "-log"
 "-output ${CMAKE_CURRENT_SOURCE_DIR}"

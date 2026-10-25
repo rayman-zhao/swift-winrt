@@ -2,6 +2,7 @@
 
 #include "resources.h"
 #include "code_writers.h"
+#include "code_writers/writer_helpers.h"
 #include <regex>
 #include <span>
 
@@ -310,6 +311,48 @@ namespace swiftwinrt
         w.type_namespace = module;
         w.swift_module = module;
         w.cache = members.cache;
+
+        // Re-type generic delegates from dependency modules (e.g. TypedEventHandler from
+        // WindowsFoundation) as @MainActor closures for this module. The re-declared name
+        // shadows the imported one module-wide; the declaring module keeps the original
+        // nonisolated flavor, so cross-module handler values don't mix.
+        std::set<typedef_base const*> shadowed_delegates;
+        for (auto& [_, inst] : members.generic_instantiations)
+        {
+            auto decl = inst.get().generic_type();
+            if (decl->category() != category::delegate_type) continue;
+            if (is_main_actor_type(inst.get()) &&
+                get_swift_module(decl->swift_logical_namespace()) != module)
+            {
+                shadowed_delegates.insert(decl);
+            }
+        }
+        for (auto decl : shadowed_delegates)
+        {
+            auto delegate_decl = dynamic_cast<delegate_type const*>(decl);
+            function_def invoke_method = delegate_decl->functions[0];
+            auto name = decl->swift_type_name();
+            auto arity = name.find_first_of('`');
+            if (arity != std::string_view::npos)
+            {
+                name = name.substr(0, arity);
+            }
+            // the angle brackets name the declaration's generic parameters (e.g. <T>); the
+            // tuple mirrors what the declaring module's own typealias spells for Invoke
+            std::string generic_param_list;
+            for (auto& param : decl->generic_params)
+            {
+                if (!generic_param_list.empty()) generic_param_list += ", ";
+                generic_param_list += param.swift_type_name();
+            }
+            auto tuple_params = w.write_temp("%", bind<write_comma_param_types>(invoke_method.params));
+            auto return_type = w.write_temp("%", bind<write_delegate_return_type>(invoke_method));
+            w.write("public typealias %<%> = ^@MainActor (%) throws -> %\n\n",
+                name,
+                generic_param_list,
+                tuple_params,
+                return_type);
+        }
 
         for (auto& [_, inst] : members.generic_instantiations)
         {

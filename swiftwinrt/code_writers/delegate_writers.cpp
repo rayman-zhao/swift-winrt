@@ -13,8 +13,9 @@ namespace swiftwinrt
         // parameters for the delegate signature to create the bridge. The swift compiler
         // complains if the typealias isn't placed in a tuple
         function_def delegate_method = type.functions[0];
-        w.write("public typealias % = ^@Sendable (%) throws -> %\n",
+        w.write("public typealias % = ^@% (%) throws -> %\n",
             type,
+            is_main_actor_type(type) ? "MainActor" : "Sendable",
             bind<write_comma_param_types>(delegate_method.params),
             bind<write_delegate_return_type>(delegate_method));
     }
@@ -65,7 +66,11 @@ namespace swiftwinrt
         auto return_type = w.write_temp("%", bind<write_delegate_return_type>(invoke_method));
         const bool is_generic = is_generic_inst(type);
         auto access_level = is_generic ? "internal" : "public";
-        auto handlerType = w.write_temp("%", bind<write_swift_type_identifier>(type));
+        // write the handler unqualified when it's re-typed as @MainActor, so it binds to the
+        // module's shadow typealias instead of the declaring module's nonisolated flavor
+        auto handlerType = is_main_actor_type(type)
+            ? w.write_temp("%", type)
+            : w.write_temp("%", bind<write_swift_type_identifier>(type));
         auto abi_guard = w.push_abi_types(is_generic);
         w.write(format,
             access_level,
