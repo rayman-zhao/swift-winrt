@@ -443,7 +443,13 @@ namespace swiftwinrt
             {
                 assert(!param.in());
                 assert(param.out());
-                w.write("var %: %%\n",
+                // an out WinRT Object parameter is written through inside the assumeIsolated closure,
+                // so it crosses back out through an unchecked local like an in parameter
+                auto unsafe_var = main_actor &&
+                    dynamic_cast<element_type const*>(param.type) != nullptr &&
+                    param.type->swift_type_name() == "Any";
+                w.write("%var %: %%\n",
+                    unsafe_var ? "nonisolated(unsafe) " : "",
                     get_swift_name(param),
                     bind<write_type>(*param.type, write_type_params::swift),
                     bind<write_default_init_assignment>(*param.type, projection_layer::swift));
@@ -1099,9 +1105,9 @@ namespace swiftwinrt
             modifier.append("static ");
         }
 
-        // a main-actor class satisfying a nonisolated interface must provide nonisolated
-        // witnesses, otherwise the conformance crosses isolation domains
-        if (isClass && member == member_type::property_or_method &&
+        // a main-actor type (class, or the Impl of a main-actor interface) satisfying a nonisolated
+        // interface must provide nonisolated witnesses, otherwise the conformance crosses isolation domains
+        if (member == member_type::property_or_method &&
             is_main_actor_type(type_definition) && !is_main_actor_type(*iface.type))
         {
             modifier.append("nonisolated ");
