@@ -616,13 +616,16 @@ namespace swiftwinrt
     // Due to https://linear.app/the-browser-company/issue/WIN-148/investigate-possible-compiler-bug-crash-when-generating-collection
     // we have to generate the protocol conformance for the Collection protocol (see "// MARK: Collection" below). We shouldn't have to
     // do this because we define an extension on the protocol which does this.
-    static void write_collection_protocol_conformance(writer& w, interface_info const& info, bool main_actor = false)
+    static void write_collection_protocol_conformance(
+        writer& w, interface_info const& info, bool main_actor = false, char const* access = nullptr)
     {
         // the Swift Collection conformance is nonisolated, so witnesses on a main-actor class
-        // must be nonisolated too (they only call the nonisolated IVector members)
-        auto modifier = w.impl_names ? "" : (main_actor ? "public nonisolated " : "public ");
+        // must be nonisolated too (they only call the nonisolated IVector members).
+        // `access` is for callers that write the members into an impl class of their own instead of the defaults.
+        std::string modifier = access ? std::string(access) + (main_actor ? "nonisolated " : "")
+                                      : std::string(w.impl_names ? "" : (main_actor ? "public nonisolated " : "public "));
         // typealiases cannot carry isolation modifiers
-        auto alias_modifier = w.impl_names ? "" : "public ";
+        std::string alias_modifier = access ? access : std::string(w.impl_names ? "" : "public ");
         auto typeName = info.type->swift_type_name();
         if (typeName.starts_with("IVector") || typeName.starts_with("IObservableVector"))
         {

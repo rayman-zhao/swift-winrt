@@ -165,9 +165,20 @@ public class %Maker: MakeFromAbi {
             write_class_impl_event(w, event, type_info, type);
         }
 
+        bool has_collection_conformance = false;
         for (const auto& [interface_name, info] : type.required_interfaces)
         {
             if (!can_write(w, info.type)) { continue; }
+
+            auto guard{ w.push_generic_params(info) };
+            // Same WIN-148 workaround as runtime classes: an interface derived from a collection interface must satisfy
+            // Collection with its own members here. Through the extension's defaults the Impl's conformance refers to
+            // IVector.subscript.read, which release swiftmodules don't serialize, so clients crash linking it.
+            if (needs_collection_conformance(info.type) && !info.base && !has_collection_conformance)
+            {
+                has_collection_conformance = true;
+                write_collection_protocol_conformance(w, info, is_main_actor_type(type), "fileprivate ");
+            }
 
             write_interface_impl_members(w, info, /* type_definition: */ type);
         }
