@@ -197,7 +197,11 @@ namespace swiftwinrt
             write_interface_impl_members(w, iface_info, *type.generic_type());
         }
 
-        w.write("public func queryInterface(_ iid: %.IID) -> IUnknownRef? { nil }\n", w.support);
+        // The impl wraps a pointer that came from native code. Handed back to native code as an object, it is queried through
+        // AnyWrapper, so answer from the wrapped pointer. Returning nil here made such an object look like it implemented
+        // nothing but IInspectable: an IObservableVector<IInspectable*> read from ICollectionView.CollectionGroups was
+        // rejected with E_INVALIDARG as an ItemsSource, which queries for IBindableIterable.
+        w.write("public func queryInterface(_ iid: %.IID) -> IUnknownRef? { _default.pUnk.queryInterface(iid) }\n", w.support);
         indent_guard.end();
         w.write("}\n\n");
     }
