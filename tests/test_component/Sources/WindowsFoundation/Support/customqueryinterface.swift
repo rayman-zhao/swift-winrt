@@ -7,7 +7,7 @@ public protocol CustomQueryInterface {
 }
 
 extension IUnknownRef {
-    func queryInterface(_ iid: WindowsFoundation.IID) -> IUnknownRef? {
+    @_spi(WinRTInternal) public func queryInterface(_ iid: WindowsFoundation.IID) -> IUnknownRef? {
         var iid = iid
         let (ptr) = try? ComPtrs.initialize(to: C_IUnknown.self) { result in
             try CHECKED(borrow.pointee.lpVtbl.pointee.QueryInterface(borrow, &iid, &result))
